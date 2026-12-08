@@ -1,8 +1,8 @@
 {
-  "name": "a13-tv",
+  "name": "tv-web-helper",
   "appName": "a13",
-  "version": "1.1.0",
-  "description": "13tv.co.il (Reshet 13) VOD and live on Samsung TVs, without ads, with remote-control navigation.",
+  "version": "1.1.1",
+  "description": "Personal TV browser helper.",
   "packageType": "mods",
   "websiteURL": "https://13tv.co.il/allshows/",
   "main": "userScript.js",

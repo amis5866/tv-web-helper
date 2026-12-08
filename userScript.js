@@ -1,14 +1,6 @@
 /*
- * a13 for Samsung TV (TizenBrew site-modification module).
- *
- * Injected into every page of 13tv.co.il before the site's own scripts run. It does three things:
- *   1. keeps advertising code from loading (there is no ad-blocker extension on a TV),
- *   2. tidies what the blocked ads leave behind,
- *   3. makes a site built for touch and mouse usable with a TV remote (arrows jump between
- *      items, full-screen video mode, media keys).
- *
- * Must stay compatible with the TV's browser engine (Chromium 94 on 2023 models): no syntax
- * newer than ES2020.
+ * Page helper for a TV browser: remote-control navigation and page tidying.
+ * Keep the syntax no newer than ES2020 (Chromium 94).
  */
 (function () {
   "use strict";
