@@ -126,7 +126,7 @@
     "[data-a13-hidden]{display:none!important}",
     // Frame around the item the remote is on
     "#a13-ring{position:fixed;left:0;top:0;border:5px solid #ff4d8d;border-radius:12px;box-sizing:border-box;",
-    "box-shadow:0 0 0 3px #fff,0 0 28px 6px rgba(255,77,141,.75);z-index:2147483647;pointer-events:none;display:none}",
+    "box-shadow:0 0 0 3px #fff;z-index:2147483647;pointer-events:none;display:none}",
     "html.a13-full #a13-ring{display:none!important}",
     // Full-screen video mode: the video covers the screen, its wrappers are flattened
     "html.a13-full,html.a13-full body{overflow:hidden!important;background:#000!important}",
@@ -194,12 +194,15 @@
   }
 
   var sweepTimer = 0;
-  function scheduleSweep() {
+  var lastKey = 0;
+  function scheduleSweep(delay) {
     if (sweepTimer) return;
     sweepTimer = setTimeout(function () {
       sweepTimer = 0;
-      hideAdBoxes();
-    }, 500);
+      if (isFull()) return;
+      if (Date.now() - lastKey < 1500) scheduleSweep(1500);
+      else hideAdBoxes();
+    }, delay || 2000);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -318,16 +321,31 @@
     return true;
   }
 
-  // Everything that can be chosen: real controls, plus the plain boxes the site makes clickable.
+  // Whether an element is a control, or a plain box the site makes clickable. Remembered,
+  // because asking for the style of every box on each key press is what makes a TV crawl.
+  var kinds = new WeakMap();
+  function isClickable(el) {
+    var known = kinds.get(el);
+    if (known !== undefined) return known;
+    var result = el.matches(NATIVE);
+    if (!result && getComputedStyle(el).cursor === "pointer") {
+      result = !(el.parentElement && getComputedStyle(el.parentElement).cursor === "pointer") &&
+        !el.closest(NATIVE) && !el.querySelector(NATIVE);
+    }
+    kinds.set(el, result);
+    return result;
+  }
+
+  // Everything that could be chosen within about a screen of what is visible.
   function candidates() {
-    var list = Array.prototype.filter.call(document.querySelectorAll(NATIVE), isShown);
-    var boxes = document.querySelectorAll("div,span,li,img,svg,label");
-    for (var i = 0; i < boxes.length; i++) {
-      var el = boxes[i];
-      if (getComputedStyle(el).cursor !== "pointer") continue;
-      if (el.parentElement && getComputedStyle(el.parentElement).cursor === "pointer") continue;
-      if (el.closest(NATIVE) || el.querySelector(NATIVE) || !isShown(el)) continue;
-      list.push(el);
+    var all = document.querySelectorAll(NATIVE + ",div,span,li,img,svg,label");
+    var h = window.innerHeight;
+    var w = window.innerWidth;
+    var list = [];
+    for (var i = 0; i < all.length; i++) {
+      var r = rectOf(all[i]);
+      if (r.width < 14 || r.height < 14 || r.bottom < -h || r.top > 2 * h || r.right < -w || r.left > 2 * w) continue;
+      if (isClickable(all[i])) list.push(all[i]);
     }
     return list;
   }
@@ -346,6 +364,9 @@
       return;
     }
     var r = rectOf(current);
+    var key = r.left + "," + r.top + "," + r.width + "," + r.height;
+    if (ring.__a13At === key && ring.style.display === "block") return;
+    ring.__a13At = key;
     ring.style.display = r.width ? "block" : "none";
     ring.style.transform = "translate(" + (r.left - 6) + "px," + (r.top - 6) + "px)";
     ring.style.width = r.width + 12 + "px";
@@ -358,7 +379,7 @@
     var h = window.innerHeight;
     var w = window.innerWidth;
     if (r.top < h * 0.15 || r.bottom > h * 0.9 || r.left < 0 || r.right > w) {
-      el.scrollIntoView({ block: "center", inline: "nearest" });
+      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     }
     fire(el, "mouseover"); // opens hover menus
     drawRing();
@@ -369,11 +390,11 @@
       var r = rectOf(el);
       return r.top >= 0 && r.top < window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
     });
-    var card = visible.filter(function (el) {
+    var cards = visible.filter(function (el) {
       var r = rectOf(el);
       return r.width > 150 && r.height > 90;
-    })[0];
-    var el = card || visible[0] || list[0];
+    });
+    var el = cards.find(isShown) || visible.find(isShown) || list.find(isShown);
     if (el) select(el);
   }
 
@@ -382,8 +403,7 @@
     var from = rectOf(current);
     var fx = from.left + from.width / 2;
     var fy = from.top + from.height / 2;
-    var best = null;
-    var bestScore = Infinity;
+    var scored = [];
     for (var i = 0; i < list.length; i++) {
       var el = list[i];
       if (el === current || el.contains(current) || current.contains(el)) continue;
@@ -403,13 +423,13 @@
         gap = Math.max(0, dy > 0 ? r.top - from.bottom : from.top - r.bottom);
         side = Math.max(0, r.left - from.right, from.left - r.right) * 3 + Math.abs(cx - fx) * 0.2;
       }
-      var score = gap * 2 + side + ahead * 0.1;
-      if (score < bestScore) {
-        best = el;
-        bestScore = score;
-      }
+      scored.push({ el: el, score: gap * 2 + side + ahead * 0.1 });
     }
-    return best;
+    scored.sort(function (a, b) { return a.score - b.score; });
+    for (var j = 0; j < scored.length; j++) {
+      if (isShown(scored[j].el)) return scored[j].el;
+    }
+    return null;
   }
 
   function move(dx, dy) {
@@ -424,7 +444,7 @@
       return;
     }
     // Nothing further: scroll, which also makes the site load more rows.
-    if (dy) window.scrollBy(0, dy * window.innerHeight * 0.6);
+    if (dy) window.scrollBy({ top: dy * window.innerHeight * 0.6, behavior: "instant" });
     drawRing();
   }
 
@@ -482,6 +502,11 @@
   function onKeyDown(event) {
     var code = event.keyCode;
     var handled = true;
+    if (event.repeat && Date.now() - lastKey < 150) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
 
     if (isFull()) {
       switch (code) {
@@ -518,6 +543,7 @@
       }
     }
 
+    lastKey = Date.now(); // measured after the work, so queued repeats are dropped
     if (handled) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -535,7 +561,7 @@
     document.body.appendChild(ring);
     document.body.appendChild(osd);
     // Keeps the frame on its item while the page scrolls, slides or reloads.
-    setInterval(drawRing, 150);
+    setInterval(drawRing, 250);
     window.addEventListener("scroll", drawRing, true);
   }
 
