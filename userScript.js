@@ -4,8 +4,8 @@
  * Injected into every page of 13tv.co.il before the site's own scripts run. It does three things:
  *   1. keeps advertising code from loading (there is no ad-blocker extension on a TV),
  *   2. tidies what the blocked ads leave behind,
- *   3. makes a site built for touch and mouse usable with a TV remote (on-screen pointer,
- *      full-screen video mode, media keys).
+ *   3. makes a site built for touch and mouse usable with a TV remote (arrows jump between
+ *      items, full-screen video mode, media keys).
  *
  * Must stay compatible with the TV's browser engine (Chromium 94 on 2023 models): no syntax
  * newer than ES2020.
@@ -132,11 +132,10 @@
 
   var STYLE = [
     "[data-a13-hidden]{display:none!important}",
-    // On-screen pointer
-    "#a13-pointer{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;",
-    "border:4px solid #fff;background:rgba(255,77,141,.55);box-shadow:0 0 0 2px rgba(0,0,0,.6);",
-    "z-index:2147483647;pointer-events:none;transition:opacity .2s}",
-    "html.a13-full #a13-pointer,#a13-pointer.a13-idle{opacity:0}",
+    // Frame around the item the remote is on
+    "#a13-ring{position:fixed;left:0;top:0;border:5px solid #ff4d8d;border-radius:12px;box-sizing:border-box;",
+    "box-shadow:0 0 0 3px #fff,0 0 28px 6px rgba(255,77,141,.75);z-index:2147483647;pointer-events:none;display:none}",
+    "html.a13-full #a13-ring{display:none!important}",
     // Full-screen video mode: the video covers the screen, its wrappers are flattened
     "html.a13-full,html.a13-full body{overflow:hidden!important;background:#000!important}",
     "html.a13-full .a13-target{position:fixed!important;top:0!important;left:0!important;width:100vw!important;",
@@ -222,13 +221,9 @@
     PLAY: 415, PAUSE: 19, STOP: 413, PLAY_PAUSE: 10252, REWIND: 412, FAST_FORWARD: 417,
   };
 
-  var pointer = null;
+  var ring = null;
   var osd = null;
-  var px = 0;
-  var py = 0;
-  var lastMove = 0;
-  var speed = 0;
-  var idleTimer = 0;
+  var current = null; // the element the remote is on
   var osdTimer = 0;
 
   function mainVideo() {
@@ -308,56 +303,145 @@
     showOsd();
   }
 
-  function movePointer(dx, dy) {
-    var now = Date.now();
-    // Holding a direction accelerates; a fresh press starts slowly for precise moves.
-    speed = now - lastMove < 180 ? Math.min(speed + 6, 70) : 22;
-    lastMove = now;
-    var w = window.innerWidth;
+  var NATIVE = "a[href],button,input:not([type=hidden]),select,textarea,video,[role=button],[role=link]," +
+    "[role=tab],[role=menuitem],[onclick],[tabindex]:not([tabindex='-1'])";
+
+  function isShown(el) {
+    var r = rectOf(el);
+    if (r.width < 14 || r.height < 14) return false;
+    for (var n = el; n && n !== document.documentElement; n = n.parentElement) {
+      var st = getComputedStyle(n);
+      if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+      if (n.getAttribute("aria-hidden") === "true" || n.hasAttribute("data-a13-hidden")) return false;
+    }
+    // Something fixed on top of it (a dialog, a banner) means it cannot be chosen.
+    var x = r.left + r.width / 2;
+    var y = r.top + r.height / 2;
+    if (x < 0 || x >= window.innerWidth || y < window.innerHeight * 0.2 || y >= window.innerHeight) return true;
+    var hit = document.elementFromPoint(x, y);
+    if (!hit || el.contains(hit) || hit.contains(el)) return true;
+    for (var h = hit; h && h !== document.body; h = h.parentElement) {
+      if (getComputedStyle(h).position === "fixed") return h.contains(el);
+    }
+    return true;
+  }
+
+  // Everything that can be chosen: real controls, plus the plain boxes the site makes clickable.
+  function candidates() {
+    var list = Array.prototype.filter.call(document.querySelectorAll(NATIVE), isShown);
+    var boxes = document.querySelectorAll("div,span,li,img,svg,label");
+    for (var i = 0; i < boxes.length; i++) {
+      var el = boxes[i];
+      if (getComputedStyle(el).cursor !== "pointer") continue;
+      if (el.parentElement && getComputedStyle(el.parentElement).cursor === "pointer") continue;
+      if (el.closest(NATIVE) || el.querySelector(NATIVE) || !isShown(el)) continue;
+      list.push(el);
+    }
+    return list;
+  }
+
+  // A link wrapped around a floated or absolutely placed picture has no useful size of its own.
+  function rectOf(el) {
+    var r = el.getBoundingClientRect();
+    if ((r.width < 14 || r.height < 14) && el.firstElementChild) return el.firstElementChild.getBoundingClientRect();
+    return r;
+  }
+
+  function drawRing() {
+    if (!ring) return;
+    if (!current || !current.isConnected) {
+      ring.style.display = "none";
+      return;
+    }
+    var r = rectOf(current);
+    ring.style.display = r.width ? "block" : "none";
+    ring.style.transform = "translate(" + (r.left - 6) + "px," + (r.top - 6) + "px)";
+    ring.style.width = r.width + 12 + "px";
+    ring.style.height = r.height + 12 + "px";
+  }
+
+  function select(el) {
+    current = el;
+    var r = rectOf(el);
     var h = window.innerHeight;
-    px += dx * speed;
-    py += dy * speed;
-    // Pushing against the top or bottom edge scrolls the page instead.
-    if (py < 20) {
-      scrollAt(-speed * 3);
-      py = 20;
-    } else if (py > h - 20) {
-      scrollAt(speed * 3);
-      py = h - 20;
+    var w = window.innerWidth;
+    if (r.top < h * 0.15 || r.bottom > h * 0.9 || r.left < 0 || r.right > w) {
+      el.scrollIntoView({ block: "center", inline: "nearest" });
     }
-    px = Math.max(10, Math.min(w - 10, px));
-    placePointer();
+    fire(el, "mouseover"); // opens hover menus
+    drawRing();
   }
 
-  function placePointer() {
-    if (!pointer) return;
-    pointer.style.transform = "translate(" + px + "px," + py + "px)";
-    pointer.classList.remove("a13-idle");
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(function () {
-      pointer.classList.add("a13-idle");
-    }, 6000);
-    var el = document.elementFromPoint(px, py);
-    if (el) fire(el, "mousemove");
+  function selectFirst(list) {
+    var visible = list.filter(function (el) {
+      var r = rectOf(el);
+      return r.top >= 0 && r.top < window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+    });
+    var card = visible.filter(function (el) {
+      var r = rectOf(el);
+      return r.width > 150 && r.height > 90;
+    })[0];
+    var el = card || visible[0] || list[0];
+    if (el) select(el);
   }
 
-  // Scroll the innermost scrollable element under the pointer, else the page.
-  function scrollAt(amount) {
-    var el = document.elementFromPoint(px, Math.max(1, Math.min(window.innerHeight - 2, py)));
-    while (el && el !== document.body && el !== document.documentElement) {
-      var style = getComputedStyle(el);
-      if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 4) {
-        var before = el.scrollTop;
-        el.scrollTop += amount;
-        if (el.scrollTop !== before) return;
+  // The nearest item in the pressed direction. Left/right stay on the same row.
+  function nearest(list, dx, dy) {
+    var from = rectOf(current);
+    var fx = from.left + from.width / 2;
+    var fy = from.top + from.height / 2;
+    var best = null;
+    var bestScore = Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (el === current || el.contains(current) || current.contains(el)) continue;
+      var r = rectOf(el);
+      var cx = r.left + r.width / 2;
+      var cy = r.top + r.height / 2;
+      var ahead = (cx - fx) * dx + (cy - fy) * dy;
+      if (ahead <= 4) continue;
+      var gap, side;
+      if (dx) {
+        if (Math.min(r.bottom, from.bottom) - Math.max(r.top, from.top) <= 0) continue;
+        gap = Math.max(0, dx > 0 ? r.left - from.right : from.left - r.right);
+        side = Math.abs(cy - fy);
+      } else {
+        // Must clear the current row, not merely sit a few pixels lower beside it.
+        if (dy > 0 ? cy < from.bottom - 4 : cy > from.top + 4) continue;
+        gap = Math.max(0, dy > 0 ? r.top - from.bottom : from.top - r.bottom);
+        side = Math.max(0, r.left - from.right, from.left - r.right) * 3 + Math.abs(cx - fx) * 0.2;
       }
-      el = el.parentElement;
+      var score = gap * 2 + side + ahead * 0.1;
+      if (score < bestScore) {
+        best = el;
+        bestScore = score;
+      }
     }
-    window.scrollBy(0, amount);
+    return best;
+  }
+
+  function move(dx, dy) {
+    var list = candidates();
+    if (!current || !current.isConnected || !isShown(current)) {
+      selectFirst(list);
+      return;
+    }
+    var next = nearest(list, dx, dy);
+    if (next) {
+      select(next);
+      return;
+    }
+    // Nothing further: scroll, which also makes the site load more rows.
+    if (dy) window.scrollBy(0, dy * window.innerHeight * 0.6);
+    drawRing();
   }
 
   function fire(el, type) {
-    var init = { bubbles: true, cancelable: true, view: window, clientX: px, clientY: py, button: 0 };
+    var r = rectOf(el);
+    var init = {
+      bubbles: true, cancelable: true, view: window, button: 0,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+    };
     try {
       if (type.indexOf("pointer") === 0 && window.PointerEvent) {
         init.pointerId = 1;
@@ -372,26 +456,35 @@
     }
   }
 
-  function clickAtPointer() {
-    var el = document.elementFromPoint(px, py);
-    if (!el) return;
-    // Pressing OK on the video itself enters full-screen mode (starting playback if needed).
+  function press() {
+    if (!current || !current.isConnected) {
+      selectFirst(candidates());
+      return;
+    }
+    // OK on a playing video goes back to full screen.
     var video = mainVideo();
-    if (video) {
-      var r = video.getBoundingClientRect();
-      var onVideo = px >= r.left && px <= r.right && py >= r.top && py <= r.bottom && r.width > 200;
-      if (onVideo && !video.paused) {
+    if (video && !video.paused) {
+      var v = video.getBoundingClientRect();
+      var r = rectOf(current);
+      var x = r.left + r.width / 2;
+      var y = r.top + r.height / 2;
+      if (v.width > 200 && x >= v.left && x <= v.right && y >= v.top && y <= v.bottom) {
         setFull(true);
         return;
       }
     }
-    var editable = el.closest && el.closest("input,textarea,select,[contenteditable=true]");
-    fire(el, "pointerdown");
-    fire(el, "mousedown");
-    if (editable) editable.focus();
-    fire(el, "pointerup");
-    fire(el, "mouseup");
-    el.click();
+    if (current.tagName === "VIDEO") {
+      togglePlay();
+      return;
+    }
+    var editable = /^(INPUT|TEXTAREA|SELECT)$/.test(current.tagName);
+    fire(current, "pointerdown");
+    fire(current, "mousedown");
+    if (editable) current.focus();
+    fire(current, "pointerup");
+    fire(current, "mouseup");
+    if (current.click) current.click();
+    else fire(current, "click");
   }
 
   function onKeyDown(event) {
@@ -415,11 +508,11 @@
       var active = document.activeElement;
       var typing = active && /^(INPUT|TEXTAREA)$/.test(active.tagName);
       switch (code) {
-        case KEY.LEFT: if (typing) handled = false; else movePointer(-1, 0); break;
-        case KEY.RIGHT: if (typing) handled = false; else movePointer(1, 0); break;
-        case KEY.UP: movePointer(0, -1); if (typing) active.blur(); break;
-        case KEY.DOWN: movePointer(0, 1); if (typing) active.blur(); break;
-        case KEY.ENTER: if (typing) handled = false; else clickAtPointer(); break;
+        case KEY.LEFT: if (typing) handled = false; else move(-1, 0); break;
+        case KEY.RIGHT: if (typing) handled = false; else move(1, 0); break;
+        case KEY.UP: if (typing) active.blur(); move(0, -1); break;
+        case KEY.DOWN: if (typing) active.blur(); move(0, 1); break;
+        case KEY.ENTER: if (typing) handled = false; else press(); break;
         case KEY.BACK:
           if (typing) active.blur();
           else if (history.length > 1) history.back();
@@ -440,18 +533,18 @@
   }
 
   function buildUi() {
-    if (!isTop || !document.body || document.getElementById("a13-pointer")) return;
-    pointer = document.createElement("div");
-    pointer.id = "a13-pointer";
+    if (!isTop || !document.body || document.getElementById("a13-ring")) return;
+    ring = document.createElement("div");
+    ring.id = "a13-ring";
     osd = document.createElement("div");
     osd.id = "a13-osd";
     osd.innerHTML =
       '<div class="row"><span class="state"></span><span class="time"></span></div><div class="bar"><i></i></div>';
-    document.body.appendChild(pointer);
+    document.body.appendChild(ring);
     document.body.appendChild(osd);
-    px = Math.round(window.innerWidth / 2);
-    py = Math.round(window.innerHeight / 2);
-    placePointer();
+    // Keeps the frame on its item while the page scrolls, slides or reloads.
+    setInterval(drawRing, 150);
+    window.addEventListener("scroll", drawRing, true);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -483,15 +576,39 @@
     }, true);
   }
 
+  // The site caps its player at a low bitrate (about 480p). Pick the best picture the video
+  // offers, once per video, so a choice made later in the player's own menu is kept.
+  function useBestQuality() {
+    var api = window.KalturaPlayer;
+    if (!api || !api.getPlayers) return;
+    var players = api.getPlayers();
+    Object.keys(players).forEach(function (id) {
+      try {
+        var tracks = players[id].getTracks("video").slice();
+        if (!tracks.length) return;
+        tracks.sort(function (a, b) {
+          return b.height - a.height || b.bandwidth - a.bandwidth;
+        });
+        var best = tracks[0];
+        if (best.__a13Picked) return;
+        best.__a13Picked = true;
+        players[id].selectTrack(best);
+      } catch (e) {
+        /* player not ready yet */
+      }
+    });
+  }
+
   function start() {
+    setInterval(useBestQuality, 2000);
     addStyle();
     buildUi();
     hideAdBoxes();
     new MutationObserver(function () {
       scheduleSweep();
-      // The site replaces <body> content on navigation; keep our pointer attached.
-      if (isTop && pointer && !pointer.isConnected) {
-        document.body.appendChild(pointer);
+      // The site replaces <body> content on navigation; keep our frame attached.
+      if (isTop && ring && !ring.isConnected) {
+        document.body.appendChild(ring);
         document.body.appendChild(osd);
       }
     }).observe(document.documentElement, { childList: true, subtree: true });
