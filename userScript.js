@@ -578,7 +578,7 @@
   var KALTURA = "https://cdnapisec.kaltura.com/api_v3/service/multirequest";
   var PARTNER = 2748741;
   var STORE = "a13lib";
-  var lib = { open: false, build: "", rows: [], r: 0, c: 0, stack: [], render: null, root: null, main: null, head: null, info: null, vid: null, pl: null, msg: null, focused: false, restore: null, series: null, seasons: {}, cur: null, resumeAt: 0, lastSave: 0, plTimer: 0, view: "" };
+  var lib = { open: false, build: "", rows: [], r: 0, c: 0, stack: [], render: null, root: null, main: null, head: null, info: null, vid: null, pl: null, msg: null, focused: false, restore: null, series: null, seasons: {}, cur: null, resumeAt: 0, lastSave: 0, plTimer: 0, view: "", hls: null, native: false };
 
   var LIB_CSS = [
     "#a13-app{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483000;background:#0d0d14;color:#fff;font:1vw/1.35 sans-serif;direction:rtl;overflow:hidden;display:none}",
@@ -751,7 +751,7 @@
     return fetch(KALTURA, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); })
       .then(function (o) {
-        var src = ((o[2] && o[2].sources) || []).filter(function (s) { return s.format === "applehttp"; })[0];
+        var src = ((o[2] && o[2].sources) || []).filter(function (x) { return x.format === "applehttp"; })[0];
         if (!src) throw new Error("no stream");
         return src.url;
       });
@@ -1115,16 +1115,62 @@
     showMsg("טוען…");
     getStream(ep.entryId).then(function (url) {
       if (lib.cur !== ep) return;
-      lib.vid.src = url;
-      var p = lib.vid.play();
-      if (p && p.catch) p.catch(function () {});
+      playUrl(url);
     }).catch(function () {
       showMsg("הסרטון לא נטען. Back לחזרה.");
+    });
+  }
+  var HLS_JS = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+  function loadHls() {
+    return new Promise(function (resolve, reject) {
+      if (window.Hls) { resolve(window.Hls); return; }
+      var sc = document.createElement("script");
+      sc.src = HLS_JS;
+      sc.onload = function () { window.Hls ? resolve(window.Hls) : reject(new Error("no hls")); };
+      sc.onerror = function () { reject(new Error("hls load")); };
+      document.head.appendChild(sc);
+    });
+  }
+  function killHls() {
+    if (lib.hls) { try { lib.hls.destroy(); } catch (e) { /* ignore */ } lib.hls = null; }
+  }
+  function playNative(url) {
+    killHls();
+    lib.native = true;
+    lib.vid.src = url;
+    var p = lib.vid.play();
+    if (p && p.catch) p.catch(function () {});
+  }
+  // The stream is played through the page's media pipeline (hls.js), which the site itself
+  // relies on; the TV's built-in HLS player is the fallback.
+  function playUrl(url) {
+    var ep = lib.cur;
+    killHls();
+    lib.native = false;
+    loadHls().then(function (Hls) {
+      if (lib.cur !== ep) return;
+      if (!Hls.isSupported()) throw new Error("no mse");
+      var h = new Hls({ abrEwmaDefaultEstimate: 20000000, maxBufferLength: 40 });
+      lib.hls = h;
+      h.on(Hls.Events.ERROR, function (e, d) {
+        if (!d.fatal || lib.hls !== h || lib.cur !== ep) return;
+        if (d.type === Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return; }
+        playNative(url);
+      });
+      h.on(Hls.Events.MANIFEST_PARSED, function () {
+        var p = lib.vid.play();
+        if (p && p.catch) p.catch(function () {});
+      });
+      h.loadSource(url);
+      h.attachMedia(lib.vid);
+    }).catch(function () {
+      if (lib.cur === ep) playNative(url);
     });
   }
   function stopPlayer() {
     saveProgress(true);
     lib.vid.pause();
+    killHls();
     lib.vid.removeAttribute("src");
     lib.vid.load();
     lib.cur = null;
@@ -1219,7 +1265,7 @@
       if (lib.pl.querySelector("#a13-osd2").classList.contains("show")) plOsd();
     });
     lib.vid.addEventListener("ended", playNext);
-    lib.vid.addEventListener("error", function () { if (lib.cur) showMsg("שגיאה בניגון. Back לחזרה."); });
+    lib.vid.addEventListener("error", function () { if (lib.cur && lib.native) showMsg("שגיאה בניגון (קוד " + (lib.vid.error ? lib.vid.error.code : "?") + "). Back לחזרה."); });
     lib.open = true;
     document.documentElement.classList.add("a13-lib");
     showHome();
